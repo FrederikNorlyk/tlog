@@ -260,7 +260,7 @@ impl Widget for &mut TerminalUserInterface<'_> {
             keybind_dialog.render(area, buf);
         }
 
-        if let Some(error_dialog) = &self.error_dialog {
+        if let Some(error_dialog) = &mut self.error_dialog {
             error_dialog.render(area, buf);
         }
     }
@@ -288,6 +288,7 @@ mod tests {
     use crate::db::project_repository::ProjectRepository;
     use crate::model::event::EventType;
     use crate::model::ids::ProjectId;
+    use crate::tui::render_test_util::RenderTestUtil;
     use crossterm::event::KeyModifiers;
     use std::time::Duration;
 
@@ -471,14 +472,7 @@ mod tests {
             let area = Rect::new(0, 0, 100, 20);
             let mut buffer = Buffer::empty(area);
             tui.render(area, &mut buffer);
-
-            buffer
-                .content()
-                .iter()
-                .fold(String::new(), |mut text, cell| {
-                    text.push_str(cell.symbol());
-                    text
-                })
+            RenderTestUtil::flatten(&buffer)
         }
 
         #[test]

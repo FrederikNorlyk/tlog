@@ -9,12 +9,17 @@ use ratatui::widgets::{Paragraph, Widget, Wrap};
 pub struct ErrorDialog {
     message: String,
     scroll: u16,
+    max_scroll: u16,
 }
 
 impl ErrorDialog {
     #[must_use]
     pub fn new(message: String) -> Self {
-        Self { message, scroll: 0 }
+        Self {
+            message,
+            scroll: 0,
+            max_scroll: 0,
+        }
     }
 
     pub fn handle_key_event(&mut self, key_event: KeyEvent) -> ErrorDialogEvent {
@@ -25,7 +30,7 @@ impl ErrorDialog {
                 ErrorDialogEvent::Consumed
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.scroll = self.scroll.saturating_add(1);
+                self.scroll = self.scroll.saturating_add(1).min(self.max_scroll);
                 ErrorDialogEvent::Consumed
             }
             KeyCode::PageUp => {
@@ -33,14 +38,14 @@ impl ErrorDialog {
                 ErrorDialogEvent::Consumed
             }
             KeyCode::PageDown => {
-                self.scroll = self.scroll.saturating_add(8);
+                self.scroll = self.scroll.saturating_add(8).min(self.max_scroll);
                 ErrorDialogEvent::Consumed
             }
             _ => ErrorDialogEvent::Consumed,
         }
     }
 
-    pub fn render(&self, area: Rect, buf: &mut Buffer) {
+    pub fn render(&mut self, area: Rect, buf: &mut Buffer) {
         let instructions = Line::from(vec![
             "↑/↓".blue().bold(),
             " scroll, ".into(),
@@ -60,10 +65,14 @@ impl ErrorDialog {
             .yellow()
             .bold()
             .render(chunks[0], buf);
-        Paragraph::new(self.message.as_str())
-            .wrap(Wrap { trim: false })
-            .scroll((self.scroll, 0))
-            .render(chunks[1], buf);
+        let paragraph = Paragraph::new(self.message.as_str()).wrap(Wrap { trim: false });
+        self.max_scroll = paragraph
+            .line_count(chunks[1].width)
+            .saturating_sub(chunks[1].height as usize)
+            .try_into()
+            .unwrap_or(u16::MAX);
+        self.scroll = self.scroll.min(self.max_scroll);
+        paragraph.scroll((self.scroll, 0)).render(chunks[1], buf);
     }
 }
 
@@ -76,24 +85,18 @@ pub enum ErrorDialogEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::render_test_util::RenderTestUtil;
     use crossterm::event::KeyModifiers;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
-    fn render_text(dialog: &ErrorDialog) -> String {
+    fn render_text(dialog: &mut ErrorDialog) -> String {
         let area = Rect::new(0, 0, 60, 14);
         let mut buffer = Buffer::empty(area);
         dialog.render(area, &mut buffer);
-
-        buffer
-            .content()
-            .iter()
-            .fold(String::new(), |mut text, cell| {
-                text.push_str(cell.symbol());
-                text
-            })
+        RenderTestUtil::flatten(&buffer)
     }
 
     #[test]
@@ -104,7 +107,7 @@ mod tests {
             .join("\n");
         let mut dialog = ErrorDialog::new(message);
 
-        let first_page = render_text(&dialog);
+        let first_page = render_text(&mut dialog);
         assert!(first_page.contains("diagnostic 00"));
         assert!(!first_page.contains("diagnostic 23"));
 
@@ -115,7 +118,7 @@ mod tests {
             );
         }
 
-        let last_page = render_text(&dialog);
+        let last_page = render_text(&mut dialog);
         assert!(last_page.contains("diagnostic 23"));
         assert!(!last_page.contains("diagnostic 00"));
     }
@@ -123,9 +126,30 @@ mod tests {
     #[test]
     fn wraps_long_output_lines() {
         let message = format!("{}WRAPPED-END", "x".repeat(60));
-        let dialog = ErrorDialog::new(message);
+        let mut dialog = ErrorDialog::new(message);
 
-        assert!(render_text(&dialog).contains("WRAPPED-END"));
+        assert!(render_text(&mut dialog).contains("WRAPPED-END"));
+    }
+
+    #[test]
+    fn scrolling_stops_at_the_end_of_the_error_output() {
+        let message = (0..24)
+            .map(|line| format!("diagnostic {line:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut dialog = ErrorDialog::new(message);
+
+        render_text(&mut dialog);
+        for _ in 0..100 {
+            dialog.handle_key_event(key(KeyCode::PageDown));
+        }
+
+        assert_eq!(dialog.scroll, dialog.max_scroll);
+        let last_page = render_text(&mut dialog);
+        assert!(last_page.contains("diagnostic 23"));
+
+        dialog.handle_key_event(key(KeyCode::Down));
+        assert_eq!(dialog.scroll, dialog.max_scroll);
     }
 
     #[test]

@@ -21,7 +21,7 @@ anyhow = "1.0.102"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 clap = { version = "4.6.1", features = ["derive"] }
 directories = "6.0.0"
-ratatui = "0.30.1"
+ratatui = { version = "0.30.1", features = ["unstable-rendered-line-info"] }
 crossterm = "0.29.0"
 time = { version = "0.3.55", features = ["local-offset", "macros", "formatting", "parsing"] }
 thiserror = "2.0.18"
