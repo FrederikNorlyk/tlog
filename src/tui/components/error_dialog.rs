@@ -1,5 +1,5 @@
 use crate::tui::components::dialog::Dialog;
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Stylize;
@@ -23,6 +23,8 @@ impl ErrorDialog {
     }
 
     pub fn handle_key_event(&mut self, key_event: KeyEvent) -> ErrorDialogEvent {
+        let ctrl_key_is_held = key_event.modifiers.contains(KeyModifiers::CONTROL);
+
         match key_event.code {
             KeyCode::Enter | KeyCode::Esc => ErrorDialogEvent::Dismissed,
             KeyCode::Up | KeyCode::Char('k') => {
@@ -41,21 +43,26 @@ impl ErrorDialog {
                 self.scroll = self.scroll.saturating_add(8).min(self.max_scroll);
                 ErrorDialogEvent::Consumed
             }
+            KeyCode::Char('u') if ctrl_key_is_held => {
+                self.scroll = self.scroll.saturating_sub(8);
+                ErrorDialogEvent::Consumed
+            }
+            KeyCode::Char('d') if ctrl_key_is_held => {
+                self.scroll = self.scroll.saturating_add(8).min(self.max_scroll);
+                ErrorDialogEvent::Consumed
+            }
             _ => ErrorDialogEvent::Consumed,
         }
     }
 
     pub fn render(&mut self, area: Rect, buf: &mut Buffer) {
-        let instructions = Line::from(vec![
-            "↑/↓".blue().bold(),
-            " scroll, ".into(),
-            "Enter/Esc".blue().bold(),
-            " dismiss ".into(),
-        ])
-        .centered();
+        let instructions = Line::from(vec!["↑/↓".blue().bold(), " scroll, ".into()]).centered();
+
         let dialog = Dialog::constrained(Constraint::Percentage(90), Constraint::Percentage(80))
             .title_bottom(instructions);
+
         let inner = dialog.render(area, buf);
+
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Fill(1)])
@@ -65,13 +72,16 @@ impl ErrorDialog {
             .yellow()
             .bold()
             .render(chunks[0], buf);
+
         let paragraph = Paragraph::new(self.message.as_str()).wrap(Wrap { trim: false });
+
         self.max_scroll = paragraph
             .line_count(chunks[1].width)
             .saturating_sub(chunks[1].height as usize)
             .try_into()
             .unwrap_or(u16::MAX);
         self.scroll = self.scroll.min(self.max_scroll);
+
         paragraph.scroll((self.scroll, 0)).render(chunks[1], buf);
     }
 }
