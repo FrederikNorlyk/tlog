@@ -515,7 +515,9 @@ mod tests {
         #[serial_test::serial]
         fn project_form() {
             let context = initialize_context();
-            let mut table = ProjectTable::new(context.connection()).unwrap();
+            let mut table =
+                ProjectTable::new_with_config(context.connection(), ConfigMetadata::default())
+                    .unwrap();
             table.handle_key_event(key(KeyCode::Char('a'))).unwrap();
             let area = Rect::new(0, 0, 70, 17);
             let mut buf = Buffer::empty(area);
@@ -617,7 +619,9 @@ mod tests {
         #[serial_test::serial]
         fn is_showing_project_form() {
             let context = initialize_context();
-            let mut table = ProjectTable::new(context.connection()).unwrap();
+            let mut table =
+                ProjectTable::new_with_config(context.connection(), ConfigMetadata::default())
+                    .unwrap();
 
             // Press 'a' to show project form
             assert!(table.project_form.is_none());
