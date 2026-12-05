@@ -232,6 +232,7 @@ impl<'a> ProjectTable<'a> {
                 self.insert_project(project.name.as_str(), project.description.as_deref())?;
                 self.issue_finder_form = None;
             }
+            IssueFinderEvent::Failed { error } => return Err(error),
             IssueFinderEvent::Cancel => {
                 self.issue_finder_form = None;
             }

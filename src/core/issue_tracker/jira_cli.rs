@@ -45,6 +45,13 @@ impl JiraCLI {
             .map_or_default(str::trim)
             .to_string();
 
+        if id.is_empty() {
+            return Err(JiraError::InvalidResponse {
+                query,
+                stdout: stdout.into_owned(),
+            });
+        }
+
         let description = stdout
             .lines()
             .find_map(|line| line.strip_prefix("Summary:"))
@@ -69,6 +76,8 @@ pub enum JiraError {
         status: ExitStatus,
         stderr: String,
     },
+    #[error("acli returned no issue key for Jira issue {query}\n{stdout}")]
+    InvalidResponse { query: String, stdout: String },
 }
 
 #[cfg(all(test, unix))]
@@ -237,15 +246,26 @@ mod tests {
 
             #[test]
             #[serial]
-            fn missing_fields_default_to_empty_strings() {
-                for (stdout, id, description) in [
-                    ("Summary: Fix login\n", "", "Fix login"),
-                    ("Key: PROJ-42\n", "PROJ-42", ""),
-                    ("", "", ""),
-                ] {
-                    let issue = fetch(stdout.as_bytes());
+            fn missing_summary_defaults_to_empty_string() {
+                let issue = fetch(b"Key: PROJ-42\n");
 
-                    assert_eq!(issue, Issue::new(id.into(), description.into()));
+                assert_eq!(issue, Issue::new("PROJ-42".into(), String::new()));
+            }
+
+            #[test]
+            #[serial]
+            fn missing_or_blank_key_is_an_invalid_response() {
+                for stdout in ["Summary: Fix login\n", "Key: \t \nSummary: Fix login\n", ""] {
+                    let context = TestContext::new();
+                    context.install_acli(stdout.as_bytes(), b"", 0);
+
+                    let result = JiraCLI::fetch_issue("42", Some("PROJ-"));
+
+                    assert!(matches!(
+                        result,
+                        Err(JiraError::InvalidResponse { query, stdout: output })
+                            if query == "PROJ-42" && output == stdout
+                    ));
                 }
             }
 

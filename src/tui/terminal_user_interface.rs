@@ -1,5 +1,7 @@
 use crate::core::clipboard::clipboard_backend::ClipboardBackend;
 use crate::core::config::Config;
+use crate::core::diagnostic;
+use crate::tui::components::error_dialog::{ErrorDialog, ErrorDialogEvent};
 use crate::tui::components::keybinds_dialog::{KeybindDialogEvent, KeybindsDialog};
 use crate::tui::components::project_table::ProjectTable;
 use crate::tui::components::session_table::SessionTable;
@@ -28,6 +30,7 @@ pub struct TerminalUserInterface<'a> {
     active_widget: ActiveWidget,
     active_overlay: Option<KeybindOverlay>,
     keybind_dialog: Option<KeybindsDialog<'a>>,
+    error_dialog: Option<ErrorDialog>,
 }
 
 impl<'a> TerminalUserInterface<'a> {
@@ -50,6 +53,7 @@ impl<'a> TerminalUserInterface<'a> {
             active_widget: ActiveWidget::SessionTable,
             active_overlay: None,
             keybind_dialog: None,
+            error_dialog: None,
         })
     }
 
@@ -98,7 +102,7 @@ impl<'a> TerminalUserInterface<'a> {
             // it's important to check that the event is a key press event as
             // crossterm also emits key release and repeat events on Windows.
             Event::Key(key_event) if key_event.kind == KeyEventKind::Press => {
-                self.handle_key_event(key_event)?;
+                self.handle_key_event(key_event);
             }
             _ => {}
         }
@@ -106,7 +110,22 @@ impl<'a> TerminalUserInterface<'a> {
         Ok(())
     }
 
-    fn handle_key_event(&mut self, key_event: KeyEvent) -> anyhow::Result<()> {
+    fn handle_key_event(&mut self, key_event: KeyEvent) {
+        if let Some(error_dialog) = &mut self.error_dialog {
+            if error_dialog.handle_key_event(key_event) == ErrorDialogEvent::Dismissed {
+                self.error_dialog = None;
+            }
+            return;
+        }
+
+        if let Err(error) = self.handle_key_event_inner(key_event) {
+            self.error_dialog = Some(ErrorDialog::new(diagnostic::report_without_backtrace(
+                &error,
+            )));
+        }
+    }
+
+    fn handle_key_event_inner(&mut self, key_event: KeyEvent) -> anyhow::Result<()> {
         if let Some(keybind_dialog) = &mut self.keybind_dialog {
             match keybind_dialog.handle_key_event(key_event) {
                 KeybindDialogEvent::Closed => self.keybind_dialog = None,
@@ -240,6 +259,10 @@ impl Widget for &mut TerminalUserInterface<'_> {
         if let Some(keybind_dialog) = &mut self.keybind_dialog {
             keybind_dialog.render(area, buf);
         }
+
+        if let Some(error_dialog) = &self.error_dialog {
+            error_dialog.render(area, buf);
+        }
     }
 }
 
@@ -327,14 +350,14 @@ mod tests {
             .unwrap();
 
             assert!(tui.keybind_dialog.is_none());
-            tui.handle_key_event(key(KeyCode::Char('?'))).unwrap();
+            tui.handle_key_event(key(KeyCode::Char('?')));
             assert!(tui.keybind_dialog.is_some());
 
             // Typing into the dialog keeps it open
-            tui.handle_key_event(key(KeyCode::Char('j'))).unwrap();
+            tui.handle_key_event(key(KeyCode::Char('j')));
             assert!(tui.keybind_dialog.is_some());
             // Pressing Esc closes the dialog
-            tui.handle_key_event(key(KeyCode::Esc)).unwrap();
+            tui.handle_key_event(key(KeyCode::Esc));
             assert!(tui.keybind_dialog.is_none());
         }
 
@@ -349,9 +372,9 @@ mod tests {
             .unwrap();
 
             assert_eq!(tui.active_widget, ActiveWidget::SessionTable);
-            tui.handle_key_event(key(KeyCode::Char('1'))).unwrap();
+            tui.handle_key_event(key(KeyCode::Char('1')));
             assert_eq!(tui.active_widget, ActiveWidget::ProjectTable);
-            tui.handle_key_event(key(KeyCode::Char('2'))).unwrap();
+            tui.handle_key_event(key(KeyCode::Char('2')));
             assert_eq!(tui.active_widget, ActiveWidget::SessionTable);
         }
 
@@ -366,12 +389,202 @@ mod tests {
             .unwrap();
 
             assert!(!tui.exit);
-            tui.handle_key_event(key(KeyCode::Char('q'))).unwrap();
+            tui.handle_key_event(key(KeyCode::Char('q')));
             assert!(tui.exit);
 
             tui.exit = false;
-            tui.handle_key_event(key(KeyCode::Char('Q'))).unwrap();
+            tui.handle_key_event(key(KeyCode::Char('Q')));
             assert!(tui.exit);
+        }
+    }
+
+    mod recoverable_errors {
+        use super::*;
+        use crate::core::config::Config;
+        use crate::core::constants::CONFIG_DIR_ENV;
+        use crate::core::issue_tracker::IssueTracker;
+        use crate::db::project_repository::ProjectRepository;
+        use std::ffi::OsString;
+
+        struct TemporaryConfig {
+            // Keeps the temporary configuration and acli binary alive for the test.
+            #[allow(dead_code)]
+            directory: tempfile::TempDir,
+            previous_config_directory: Option<OsString>,
+            previous_path: Option<OsString>,
+        }
+
+        impl TemporaryConfig {
+            fn new(issue_tracker: Option<IssueTracker>) -> Self {
+                let directory = tempfile::tempdir().unwrap();
+                let config_directory = directory.path().join("config");
+                let previous_config_directory = std::env::var_os(CONFIG_DIR_ENV);
+                let previous_path = std::env::var_os("PATH");
+                let binary_directory = directory.path().join("bin");
+                std::fs::create_dir(&binary_directory).unwrap();
+
+                #[allow(unsafe_code)]
+                unsafe {
+                    std::env::set_var(CONFIG_DIR_ENV, config_directory);
+                    std::env::set_var("PATH", &binary_directory);
+                }
+
+                Config::set_issue_tracker(issue_tracker).unwrap();
+
+                Self {
+                    directory,
+                    previous_config_directory,
+                    previous_path,
+                }
+            }
+
+            #[cfg(unix)]
+            fn install_acli(&self, script: &str) {
+                use std::os::unix::fs::PermissionsExt;
+
+                let executable = self.directory.path().join("bin/acli");
+                std::fs::write(&executable, script).unwrap();
+                std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+            }
+        }
+
+        impl Drop for TemporaryConfig {
+            fn drop(&mut self) {
+                #[allow(unsafe_code)]
+                unsafe {
+                    if let Some(previous) = &self.previous_config_directory {
+                        std::env::set_var(CONFIG_DIR_ENV, previous);
+                    } else {
+                        std::env::remove_var(CONFIG_DIR_ENV);
+                    }
+                    if let Some(previous) = &self.previous_path {
+                        std::env::set_var("PATH", previous);
+                    } else {
+                        std::env::remove_var("PATH");
+                    }
+                }
+            }
+        }
+
+        fn render_text(tui: &mut TerminalUserInterface<'_>) -> String {
+            let area = Rect::new(0, 0, 100, 20);
+            let mut buffer = Buffer::empty(area);
+            tui.render(area, &mut buffer);
+
+            buffer
+                .content()
+                .iter()
+                .fold(String::new(), |mut text, cell| {
+                    text.push_str(cell.symbol());
+                    text
+                })
+        }
+
+        #[test]
+        #[serial_test::serial]
+        fn recoverable_action_error_keeps_the_active_pane_and_form_values() {
+            let _config = TemporaryConfig::new(None);
+            let context = DBTestContext::new().unwrap();
+            ProjectRepository::new(context.connection())
+                .insert("Duplicate", None)
+                .unwrap();
+            let mut tui = TerminalUserInterface::new(
+                context.connection(),
+                Box::new(MockClipboard::default()),
+            )
+            .unwrap();
+
+            tui.handle_key_event(key(KeyCode::Char('1')));
+            tui.handle_key_event(key(KeyCode::Char('a')));
+            for character in "Duplicate".chars() {
+                tui.handle_key_event(key(KeyCode::Char(character)));
+            }
+            tui.handle_key_event(key(KeyCode::Tab));
+            for character in "description to preserve".chars() {
+                tui.handle_key_event(key(KeyCode::Char(character)));
+            }
+
+            tui.handle_key_event(key(KeyCode::Enter));
+            assert_eq!(tui.active_widget, ActiveWidget::ProjectTable);
+            let modal_text = render_text(&mut tui);
+            assert!(modal_text.contains("Could not create project Duplicate"));
+            assert!(modal_text.contains("UNIQUE constraint failed"));
+            assert!(!modal_text.contains("Stack backtrace"));
+
+            tui.handle_key_event(key(KeyCode::Esc));
+
+            assert_eq!(tui.active_widget, ActiveWidget::ProjectTable);
+            assert!(render_text(&mut tui).contains("description to preserve"));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        #[serial_test::serial]
+        fn jira_cli_failure_uses_the_error_modal_and_keeps_the_issue_form() {
+            let config = TemporaryConfig::new(Some(IssueTracker::Jira { id_prefix: None }));
+            config.install_acli("#!/bin/sh\nprintf 'Not authenticated\\n' >&2\nexit 1\n");
+            let context = DBTestContext::new().unwrap();
+            let mut tui = TerminalUserInterface::new(
+                context.connection(),
+                Box::new(MockClipboard::default()),
+            )
+            .unwrap();
+
+            tui.handle_key_event(key(KeyCode::Char('1')));
+            tui.handle_key_event(key(KeyCode::Char('a')));
+            for character in "PROJ-42".chars() {
+                tui.handle_key_event(key(KeyCode::Char(character)));
+            }
+
+            tui.handle_key_event(key(KeyCode::Enter));
+            assert!(tui.error_dialog.is_some());
+            let modal_text = render_text(&mut tui);
+            assert!(modal_text.contains("Could not look up issue PROJ-42"));
+            assert!(modal_text.contains("Not authenticated"));
+            assert!(
+                ProjectRepository::new(context.connection())
+                    .list()
+                    .unwrap()
+                    .is_empty()
+            );
+
+            tui.handle_key_event(key(KeyCode::Enter));
+            assert!(render_text(&mut tui).contains("PROJ-42"));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        #[serial_test::serial]
+        fn successful_jira_response_without_issue_key_does_not_create_project() {
+            let config = TemporaryConfig::new(Some(IssueTracker::Jira { id_prefix: None }));
+            config.install_acli(
+                "#!/bin/sh\nprintf 'Key:   \\nSummary: Malformed response\\n'\nexit 0\n",
+            );
+            let context = DBTestContext::new().unwrap();
+            let mut tui = TerminalUserInterface::new(
+                context.connection(),
+                Box::new(MockClipboard::default()),
+            )
+            .unwrap();
+
+            tui.handle_key_event(key(KeyCode::Char('1')));
+            tui.handle_key_event(key(KeyCode::Char('a')));
+            for character in "PROJ-42".chars() {
+                tui.handle_key_event(key(KeyCode::Char(character)));
+            }
+
+            tui.handle_key_event(key(KeyCode::Enter));
+            assert!(tui.error_dialog.is_some());
+            let modal_text = render_text(&mut tui);
+            assert!(modal_text.contains("no issue key"));
+            assert!(modal_text.contains("Malformed response"));
+            assert!(
+                ProjectRepository::new(context.connection())
+                    .list()
+                    .unwrap()
+                    .is_empty()
+            );
         }
     }
 
@@ -440,7 +653,7 @@ mod tests {
             let hint_text = " Use a to add a new project. Use ? to show keybinds";
 
             // Select the project table
-            tui.handle_key_event(key(KeyCode::Char('1'))).unwrap();
+            tui.handle_key_event(key(KeyCode::Char('1')));
 
             let expected = vec![
                 "┏ [1] Projects ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓┏ [2] Today ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓",
@@ -493,7 +706,7 @@ mod tests {
             )
             .unwrap();
 
-            tui.handle_key_event(key(KeyCode::Char('c'))).unwrap();
+            tui.handle_key_event(key(KeyCode::Char('c')));
 
             let area = Rect::new(0, 0, 120, 10);
             let mut buf = Buffer::empty(area);
