@@ -1,6 +1,6 @@
 use crate::core::issue_tracker::issue::Issue;
 
-pub trait IssueProvider {
+pub trait IssueProvider: Send + Sync {
     /// Fetches an issue using the implementing issue tracker.
     ///
     /// # Errors

@@ -67,17 +67,30 @@ impl<'a> TerminalUserInterface<'a> {
     /// from the terminal input fails.
     pub fn run(&mut self, terminal: &mut DefaultTerminal) -> anyhow::Result<()> {
         let tick_rate = Duration::from_secs(1);
+        let issue_lookup_frame_rate = Duration::from_millis(250);
         let mut last_tick = Instant::now();
+        let mut last_issue_lookup_frame = Instant::now();
 
         while !self.exit {
             terminal
                 .draw(|frame| self.draw(frame))
                 .context("Could not draw terminal interface")?;
 
-            let timeout = tick_rate.saturating_sub(last_tick.elapsed());
+            let timeout = if self.project_table.is_issue_lookup_pending() {
+                issue_lookup_frame_rate.saturating_sub(last_issue_lookup_frame.elapsed())
+            } else {
+                tick_rate.saturating_sub(last_tick.elapsed())
+            };
 
             if event::poll(timeout).context("Could not poll terminal input")? {
                 self.handle_events()?;
+            }
+
+            if self.project_table.is_issue_lookup_pending()
+                && last_issue_lookup_frame.elapsed() >= issue_lookup_frame_rate
+            {
+                self.tick_issue_lookup();
+                last_issue_lookup_frame = Instant::now();
             }
 
             if last_tick.elapsed() >= tick_rate {
@@ -91,6 +104,14 @@ impl<'a> TerminalUserInterface<'a> {
 
     fn tick(&mut self) {
         self.session_table.tick();
+    }
+
+    fn tick_issue_lookup(&mut self) {
+        if let Err(error) = self.project_table.tick() {
+            self.error_dialog = Some(ErrorDialog::new(diagnostic::report_without_backtrace(
+                &error,
+            )));
+        }
     }
 
     fn draw(&mut self, frame: &mut Frame) {
@@ -126,6 +147,10 @@ impl<'a> TerminalUserInterface<'a> {
     }
 
     fn handle_key_event_inner(&mut self, key_event: KeyEvent) -> anyhow::Result<()> {
+        if self.project_table.is_issue_lookup_pending() {
+            return Ok(());
+        }
+
         if let Some(keybind_dialog) = &mut self.keybind_dialog {
             match keybind_dialog.handle_key_event(key_event) {
                 KeybindDialogEvent::Closed => self.keybind_dialog = None,
@@ -448,6 +473,17 @@ mod tests {
                 std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
                     .unwrap();
             }
+
+            #[cfg(unix)]
+            fn install_waiting_acli(&self) -> std::path::PathBuf {
+                let release_file = self.directory.path().join("release-issue-lookup");
+                let script = format!(
+                    "#!/bin/sh\nwhile [ ! -f '{}' ]; do sleep 0.01; done\nprintf 'Key: PROJ-42\\nSummary: Fix login\\n'\n",
+                    release_file.display()
+                );
+                self.install_acli(script.as_str());
+                release_file
+            }
         }
 
         impl Drop for TemporaryConfig {
@@ -473,6 +509,17 @@ mod tests {
             let mut buffer = Buffer::empty(area);
             tui.render(area, &mut buffer);
             RenderTestUtil::flatten(&buffer)
+        }
+
+        fn wait_for_issue_lookup(tui: &mut TerminalUserInterface<'_>) {
+            for _ in 0..1_000 {
+                tui.tick_issue_lookup();
+                if !tui.project_table.is_issue_lookup_pending() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            panic!("issue lookup did not finish");
         }
 
         #[test]
@@ -532,6 +579,7 @@ mod tests {
             }
 
             tui.handle_key_event(key(KeyCode::Enter));
+            wait_for_issue_lookup(&mut tui);
             assert!(tui.error_dialog.is_some());
             let modal_text = render_text(&mut tui);
             assert!(modal_text.contains("Could not look up issue PROJ-42"));
@@ -569,6 +617,7 @@ mod tests {
             }
 
             tui.handle_key_event(key(KeyCode::Enter));
+            wait_for_issue_lookup(&mut tui);
             assert!(tui.error_dialog.is_some());
             let modal_text = render_text(&mut tui);
             assert!(modal_text.contains("no issue key"));
@@ -579,6 +628,55 @@ mod tests {
                     .unwrap()
                     .is_empty()
             );
+        }
+
+        #[cfg(unix)]
+        #[test]
+        #[serial_test::serial]
+        fn pending_jira_lookup_displays_dots_and_locks_the_application() {
+            let config = TemporaryConfig::new(Some(IssueTracker::Jira { id_prefix: None }));
+            let release_file = config.install_waiting_acli();
+            let context = DBTestContext::new().unwrap();
+            let mut tui = TerminalUserInterface::new(
+                context.connection(),
+                Box::new(MockClipboard::default()),
+            )
+            .unwrap();
+
+            tui.handle_key_event(key(KeyCode::Char('1')));
+            tui.handle_key_event(key(KeyCode::Char('a')));
+            for character in "PROJ-42".chars() {
+                tui.handle_key_event(key(KeyCode::Char(character)));
+            }
+            tui.handle_key_event(key(KeyCode::Enter));
+
+            assert!(tui.project_table.is_issue_lookup_pending());
+            let first_frame = render_text(&mut tui);
+            assert!(first_frame.contains("Looking up issue."));
+
+            for key_event in [
+                key(KeyCode::Esc),
+                key(KeyCode::Char('?')),
+                key(KeyCode::Char('2')),
+                key(KeyCode::Char('q')),
+            ] {
+                tui.handle_key_event(key_event);
+            }
+
+            assert_eq!(tui.active_widget, ActiveWidget::ProjectTable);
+            assert!(tui.keybind_dialog.is_none());
+            assert!(!tui.exit);
+            assert!(render_text(&mut tui).contains("PROJ-42"));
+
+            std::fs::write(release_file, "ready").unwrap();
+            wait_for_issue_lookup(&mut tui);
+
+            let projects = ProjectRepository::new(context.connection()).list().unwrap();
+            assert_eq!(projects.len(), 1);
+            assert_eq!(projects[0].name, "PROJ-42");
+            assert_eq!(projects[0].description.as_deref(), Some("Fix login"));
+            assert!(!tui.project_table.is_issue_lookup_pending());
+            assert!(tui.error_dialog.is_none());
         }
     }
 
