@@ -13,7 +13,7 @@ impl RenderTestUtil {
     }
 
     #[must_use]
-    fn flatten(buf: &Buffer) -> String {
+    pub fn flatten(buf: &Buffer) -> String {
         let area = buf.area();
         let width = area.width as usize;
 

@@ -232,6 +232,7 @@ impl<'a> ProjectTable<'a> {
                 self.insert_project(project.name.as_str(), project.description.as_deref())?;
                 self.issue_finder_form = None;
             }
+            IssueFinderEvent::Failed { error } => return Err(error),
             IssueFinderEvent::Cancel => {
                 self.issue_finder_form = None;
             }
@@ -435,10 +436,19 @@ mod tests {
             .collect();
 
         let joined = keybinds.join(" ");
+        let opener = table
+            .config
+            .opener()
+            .as_ref()
+            .map_or_else(String::new, |opener| {
+                format!(" o - Open in {}", opener.name())
+            });
 
         assert_eq!(
             joined,
-            "a - Add a new project e - Edit project d - Delete project delete - Delete project D - Force delete project k - Select previous row ↑ - Select previous row j - Select next row ↓ - Select next row g - Select first row home - Select first row G - Select last row end - Select last row ctrl+u - Scroll up half a page ctrl+d - Scroll down half a page page up - Scroll up a page page down - Scroll down a page"
+            format!(
+                "a - Add a new project e - Edit project d - Delete project delete - Delete project D - Force delete project k - Select previous row ↑ - Select previous row j - Select next row ↓ - Select next row g - Select first row home - Select first row G - Select last row end - Select last row ctrl+u - Scroll up half a page ctrl+d - Scroll down half a page page up - Scroll up a page page down - Scroll down a page{opener}"
+            )
         );
     }
 

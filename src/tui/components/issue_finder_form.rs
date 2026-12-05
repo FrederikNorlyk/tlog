@@ -1,4 +1,3 @@
-use crate::core::diagnostic;
 use crate::core::issue_tracker::issue::Issue;
 use crate::core::issue_tracker::issue_provider::IssueProvider;
 use crate::model::project::Project;
@@ -42,8 +41,7 @@ impl IssueFinderForm<'_> {
 
     /// Handle any key event from the user.
     ///
-    /// # Errors
-    /// Returns an error if finding the issue using the configured issue tracker fails.
+    /// An issue tracker failure is returned as [`IssueFinderEvent::Failed`].
     pub fn handle_key_event(&mut self, key_event: KeyEvent) -> IssueFinderEvent {
         match key_event.code {
             KeyCode::Esc => return IssueFinderEvent::Cancel,
@@ -54,6 +52,7 @@ impl IssueFinderForm<'_> {
                     return IssueFinderEvent::Consumed;
                 }
 
+                self.error_text = None;
                 match self.find_issue() {
                     Ok(Some(issue)) => {
                         return IssueFinderEvent::ProjectFound {
@@ -61,7 +60,7 @@ impl IssueFinderForm<'_> {
                         };
                     }
                     Ok(None) => self.error_text = Some("Could not find the issue".to_string()),
-                    Err(e) => self.error_text = Some(diagnostic::report(&e)),
+                    Err(error) => return IssueFinderEvent::Failed { error },
                 }
             }
             _ => {
@@ -105,7 +104,7 @@ impl IssueFinderForm<'_> {
         let Some(issue) = self
             .issue_provider
             .fetch_issue(issue_id.as_str())
-            .with_context(|| format!("Could not find issue {issue_id}"))?
+            .with_context(|| format!("Could not look up issue {issue_id}"))?
         else {
             return Ok(None);
         };
@@ -135,6 +134,7 @@ impl Widget for &IssueFinderForm<'_> {
 
 pub enum IssueFinderEvent {
     ProjectFound { project: Project },
+    Failed { error: anyhow::Error },
     Cancel,
     Consumed,
 }

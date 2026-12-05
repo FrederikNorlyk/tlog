@@ -662,10 +662,19 @@ mod tests {
             .collect();
 
         let joined = keybinds.join(" ");
+        let opener = Config::get()
+            .unwrap()
+            .opener()
+            .as_ref()
+            .map_or_else(String::new, |opener| {
+                format!(" o - Open in {}", opener.name())
+            });
 
         assert_eq!(
             joined,
-            "a - Track a new project e - Edit tracked time space - Toggle time tracking d - Delete session ctrl+a - Increment session by 15 min ctrl+x - Decrement session by 15 min delete - Delete session D - Force delete session c - Copy f - Change time format k - Select previous row ↑ - Select previous row j - Select next row ↓ - Select next row g - Select first row home - Select first row G - Select last row end - Select last row ctrl+u - Scroll up half a page ctrl+d - Scroll down half a page page up - Scroll up a page page down - Scroll down a page h - Select previous date ← - Select previous date l - Select next date → - Select next date"
+            format!(
+                "a - Track a new project e - Edit tracked time space - Toggle time tracking d - Delete session ctrl+a - Increment session by 15 min ctrl+x - Decrement session by 15 min delete - Delete session D - Force delete session c - Copy f - Change time format k - Select previous row ↑ - Select previous row j - Select next row ↓ - Select next row g - Select first row home - Select first row G - Select last row end - Select last row ctrl+u - Scroll up half a page ctrl+d - Scroll down half a page page up - Scroll up a page page down - Scroll down a page h - Select previous date ← - Select previous date l - Select next date → - Select next date{opener}"
+            )
         );
     }
 
