@@ -1,0 +1,3 @@
+# Global TUI Error Modal
+
+Recoverable failures from actions in the running TUI use a single dismissible modal showing operation context and the underlying technical error or CLI output, without a stack trace by default; long messages wrap and scroll, and Enter or Esc returns to the prior pane or form with its values intact. Inline form messages remain for validation and expected lookup misses, while startup, terminal I/O, and CLI command failures continue through terminal diagnostics. Jira CLI output is successful only when it includes a nonempty issue key, so malformed output cannot create a blank project.
