@@ -27,6 +27,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> anyhow::Result<()> {
+    let cli = Cli::parse();
     let database = Database::new().context("Could not open application database")?;
     database.init().with_context(|| {
         format!(
@@ -35,19 +36,25 @@ fn run() -> anyhow::Result<()> {
         )
     })?;
 
-    let config = Config::get().context("Could not load configuration")?;
-
-    let cli = Cli::parse();
-
     let Some(command) = cli.command else {
+        let config = Config::load_if_exists().context("Could not load configuration")?;
+        let require_settings_save = config.is_none();
+        let config = config.unwrap_or_default();
         let clipboard = Box::new(SystemClipboard::new().context("Could not initialize clipboard")?);
-        let mut tui = TerminalUserInterface::new(database.connection(), clipboard)
-            .context("Could not initialize terminal interface")?;
+        let mut tui = TerminalUserInterface::new_with_config(
+            database.connection(),
+            clipboard,
+            config,
+            require_settings_save,
+        )
+        .context("Could not initialize terminal interface")?;
 
         ratatui::run(|terminal| tui.run(terminal))?;
 
         return Ok(());
     };
+
+    let config = Config::get().context("Could not load configuration")?;
 
     match command {
         Command::Project { command } => {

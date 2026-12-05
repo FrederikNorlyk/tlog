@@ -36,6 +36,17 @@ impl<'a> ProjectTable<'a> {
     /// # Errors
     /// Returns an error if querying project fails.
     pub fn new(connection: &'a Connection) -> anyhow::Result<Self> {
+        Self::new_with_config(connection, Config::get()?)
+    }
+
+    /// Returns a new project table using the supplied settings.
+    ///
+    /// # Errors
+    /// Returns an error if querying project fails.
+    pub fn new_with_config(
+        connection: &'a Connection,
+        config: ConfigMetadata,
+    ) -> anyhow::Result<Self> {
         let project_repository = ProjectRepository::new(connection);
 
         let projects = project_repository
@@ -50,8 +61,12 @@ impl<'a> ProjectTable<'a> {
             project_form: None,
             issue_finder_form: None,
             table_height: 0,
-            config: Config::get()?,
+            config,
         })
+    }
+
+    pub fn set_config(&mut self, config: ConfigMetadata) {
+        self.config = config;
     }
 
     pub fn render(&mut self, area: Rect, buf: &mut Buffer, is_active: bool) {
@@ -339,6 +354,7 @@ impl<'a> ProjectTable<'a> {
     /// Returns an error if looking up the configuration fails
     pub fn get_keybinds(&self) -> anyhow::Result<Vec<Keybind>> {
         let mut binds = vec![
+            Keybind::new("s".to_string(), "Configure settings".to_string()),
             Keybind::new("e".to_string(), "Edit project".to_string()),
             Keybind::new("d".to_string(), "Delete project".to_string()),
             Keybind::new("delete".to_string(), "Delete project".to_string()),
@@ -443,11 +459,16 @@ mod tests {
             .map_or_else(String::new, |opener| {
                 format!(" o - Open in {}", opener.name())
             });
+        let add_project = if table.config.issue_tracker().is_some() {
+            "a - Add from Jira A - Manually add a new project"
+        } else {
+            "a - Add a new project"
+        };
 
         assert_eq!(
             joined,
             format!(
-                "a - Add a new project e - Edit project d - Delete project delete - Delete project D - Force delete project k - Select previous row ↑ - Select previous row j - Select next row ↓ - Select next row g - Select first row home - Select first row G - Select last row end - Select last row ctrl+u - Scroll up half a page ctrl+d - Scroll down half a page page up - Scroll up a page page down - Scroll down a page{opener}"
+                "{add_project} s - Configure settings e - Edit project d - Delete project delete - Delete project D - Force delete project k - Select previous row ↑ - Select previous row j - Select next row ↓ - Select next row g - Select first row home - Select first row G - Select last row end - Select last row ctrl+u - Scroll up half a page ctrl+d - Scroll down half a page page up - Scroll up a page page down - Scroll down a page{opener}"
             )
         );
     }

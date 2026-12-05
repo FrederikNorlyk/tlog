@@ -85,6 +85,10 @@ impl<'a> SessionTable<'a> {
         }
     }
 
+    pub fn set_time_format(&mut self, time_format: TimeFormat) {
+        self.time_format = time_format;
+    }
+
     pub fn render(&mut self, area: Rect, buf: &mut Buffer, is_active: bool) {
         let mut duration = Duration::ZERO;
         let mut max_name_length: u16 = 5;
@@ -540,6 +544,7 @@ impl<'a> SessionTable<'a> {
             Keybind::new("D".to_string(), "Force delete session".to_string()),
             Keybind::new("c".to_string(), "Copy".to_string()),
             Keybind::new("f".to_string(), "Change time format".to_string()),
+            Keybind::new("s".to_string(), "Configure settings".to_string()),
             Keybind::new("k".to_string(), "Select previous row".to_string()),
             Keybind::new("↑".to_string(), "Select previous row".to_string()),
             Keybind::new("j".to_string(), "Select next row".to_string()),
@@ -673,7 +678,7 @@ mod tests {
         assert_eq!(
             joined,
             format!(
-                "a - Track a new project e - Edit tracked time space - Toggle time tracking d - Delete session ctrl+a - Increment session by 15 min ctrl+x - Decrement session by 15 min delete - Delete session D - Force delete session c - Copy f - Change time format k - Select previous row ↑ - Select previous row j - Select next row ↓ - Select next row g - Select first row home - Select first row G - Select last row end - Select last row ctrl+u - Scroll up half a page ctrl+d - Scroll down half a page page up - Scroll up a page page down - Scroll down a page h - Select previous date ← - Select previous date l - Select next date → - Select next date{opener}"
+                "a - Track a new project e - Edit tracked time space - Toggle time tracking d - Delete session ctrl+a - Increment session by 15 min ctrl+x - Decrement session by 15 min delete - Delete session D - Force delete session c - Copy f - Change time format s - Configure settings k - Select previous row ↑ - Select previous row j - Select next row ↓ - Select next row g - Select first row home - Select first row G - Select last row end - Select last row ctrl+u - Scroll up half a page ctrl+d - Scroll down half a page page up - Scroll up a page page down - Scroll down a page h - Select previous date ← - Select previous date l - Select next date → - Select next date{opener}"
             )
         );
     }
