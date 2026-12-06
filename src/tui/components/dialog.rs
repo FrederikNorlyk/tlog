@@ -26,11 +26,6 @@ impl Dialog {
         self
     }
 
-    pub fn without_cancel_hint(mut self) -> Self {
-        self.show_cancel_hint = false;
-        self
-    }
-
     pub fn render(&self, area: Rect, buf: &mut Buffer) -> Rect {
         let shadow = Shadow::overlay().black().on_yellow();
 

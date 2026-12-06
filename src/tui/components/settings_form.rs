@@ -10,6 +10,7 @@ use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Widget, Wrap};
 use ratatui_textarea::TextArea;
+use std::collections::HashMap;
 
 const TIME_FORMATS: [TimeFormat; 4] = [
     TimeFormat::HoursMinutesSeconds,
@@ -18,15 +19,13 @@ const TIME_FORMATS: [TimeFormat; 4] = [
     TimeFormat::Seconds,
 ];
 
-const TIME_FORMAT_GUIDANCE: &str = "Controls how tracked durations are displayed.";
-const ISSUE_TRACKER_GUIDANCE: &str =
-    "Jira looks up issue details when creating projects; None disables issue lookup.";
+const TIME_FORMAT_GUIDANCE: &str = "Controls how durations are displayed.";
 const ISSUE_ID_PREFIX_GUIDANCE: &str = "Optional text added before issue IDs, e.g. PROJ-.";
 const OPENER_GUIDANCE: &str = "Optional destination used to open projects.";
 const OPENER_URL_GUIDANCE: &str = "Address opened for a project; %s is replaced with the project name. Example: https://jira.example/browse/%s";
 const OPENER_NAME_GUIDANCE: &str = "Label shown in the TUI open action, e.g. Jira.";
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum SettingsField {
     TimeFormat,
     IssueTracker,
@@ -105,11 +104,47 @@ impl SettingsForm<'static> {
             return self.save();
         }
 
+        let focused_field_is_text_area = self.focused_field_is_text_area();
+        if ctrl_key_is_held {
+            match key_event.code {
+                KeyCode::Char('j') => {
+                    self.move_focus(true);
+                    return SettingsFormEvent::Consumed;
+                }
+                KeyCode::Char('k') => {
+                    self.move_focus(false);
+                    return SettingsFormEvent::Consumed;
+                }
+                KeyCode::Char('h' | 'l') => return SettingsFormEvent::Consumed,
+                _ => {}
+            }
+        }
+
         match key_event.code {
-            KeyCode::Tab => self.move_focus(true),
-            KeyCode::BackTab => self.move_focus(false),
+            KeyCode::Tab | KeyCode::Down => self.move_focus(true),
+            KeyCode::BackTab | KeyCode::Up => self.move_focus(false),
             KeyCode::Left => self.change_choice(-1),
             KeyCode::Right => self.change_choice(1),
+            KeyCode::Char('j')
+                if !focused_field_is_text_area && key_event.modifiers == KeyModifiers::NONE =>
+            {
+                self.move_focus(true);
+            }
+            KeyCode::Char('k')
+                if !focused_field_is_text_area && key_event.modifiers == KeyModifiers::NONE =>
+            {
+                self.move_focus(false);
+            }
+            KeyCode::Char('h')
+                if !focused_field_is_text_area && key_event.modifiers == KeyModifiers::NONE =>
+            {
+                self.change_choice(-1);
+            }
+            KeyCode::Char('l')
+                if !focused_field_is_text_area && key_event.modifiers == KeyModifiers::NONE =>
+            {
+                self.change_choice(1);
+            }
             _ => {
                 if let Some(text_area) = self.focused_text_area_mut() {
                     text_area.input(key_event);
@@ -187,11 +222,11 @@ impl SettingsForm<'static> {
                 self.time_format = TIME_FORMATS[next];
             }
             SettingsField::IssueTracker => {
-                self.issue_tracker_is_jira = direction > 0;
+                self.issue_tracker_is_jira = !self.issue_tracker_is_jira;
                 self.adjust_focus_after_toggle();
             }
             SettingsField::OpenerEnabled => {
-                self.opener_enabled = direction > 0;
+                self.opener_enabled = !self.opener_enabled;
                 self.adjust_focus_after_toggle();
             }
             _ => {
@@ -227,19 +262,27 @@ impl SettingsForm<'static> {
         }
     }
 
+    fn focused_field_is_text_area(&self) -> bool {
+        match self.focused_field {
+            SettingsField::IssueIdPrefix => self.issue_tracker_is_jira,
+            SettingsField::OpenerUrl | SettingsField::OpenerName => self.opener_enabled,
+            _ => false,
+        }
+    }
+
     fn render_selector(title: &'static str, value: &str, focused: bool) -> Paragraph<'static> {
-        let title_style = Style::default().fg(if focused {
-            Color::Yellow
+        let color = if focused {
+            Color::Black
         } else {
             Color::DarkGray
-        });
-        let value_style = Style::default()
-            .fg(if focused { Color::Yellow } else { Color::Gray })
-            .add_modifier(if focused {
-                Modifier::BOLD
-            } else {
-                Modifier::empty()
-            });
+        };
+        let focus_modifier = if focused {
+            Modifier::BOLD
+        } else {
+            Modifier::empty()
+        };
+        let title_style = Style::default().fg(color).add_modifier(focus_modifier);
+        let value_style = Style::default().fg(color).add_modifier(focus_modifier);
         Paragraph::new(Line::from(vec![
             Span::styled(format!("{title}:"), title_style),
             Span::raw(" "),
@@ -248,39 +291,35 @@ impl SettingsForm<'static> {
     }
 
     fn update_text_area_blocks(&mut self) {
-        Self::set_text_area_block(
-            &mut self.issue_id_prefix,
-            "Issue ID prefix",
-            self.focused_field == SettingsField::IssueIdPrefix,
-            self.issue_tracker_is_jira,
-        );
-        Self::set_text_area_block(
-            &mut self.opener_url,
-            "Opener URL",
-            self.focused_field == SettingsField::OpenerUrl,
-            self.opener_enabled,
-        );
-        Self::set_text_area_block(
-            &mut self.opener_name,
-            "Opener name",
-            self.focused_field == SettingsField::OpenerName,
-            self.opener_enabled,
-        );
+        if self.issue_tracker_is_jira {
+            Self::set_text_area_block(
+                &mut self.issue_id_prefix,
+                "Issue ID prefix",
+                self.focused_field == SettingsField::IssueIdPrefix,
+            );
+        }
+        if self.opener_enabled {
+            Self::set_text_area_block(
+                &mut self.opener_url,
+                "Opener URL",
+                self.focused_field == SettingsField::OpenerUrl,
+            );
+            Self::set_text_area_block(
+                &mut self.opener_name,
+                "Opener name",
+                self.focused_field == SettingsField::OpenerName,
+            );
+        }
     }
 
-    fn set_text_area_block(
-        text_area: &mut TextArea<'static>,
-        title: &'static str,
-        focused: bool,
-        enabled: bool,
-    ) {
-        let color = if !enabled {
-            Color::DarkGray
-        } else if focused {
-            Color::Yellow
+    fn set_text_area_block(text_area: &mut TextArea<'static>, title: &'static str, focused: bool) {
+        let color = if focused {
+            Color::Black
         } else {
-            Color::Gray
+            Color::DarkGray
         };
+        text_area.set_style(Style::default().fg(color));
+        text_area.set_placeholder_style(Style::default().fg(color));
         text_area.set_block(
             Block::default()
                 .border_style(color)
@@ -301,13 +340,44 @@ impl Widget for &mut SettingsForm<'static> {
         let instructions = self
             .validation_message
             .as_deref()
-            .unwrap_or("Tab moves, ←/→ changes choices, Ctrl+S or Enter saves.");
-        let instruction_line = Line::from(instructions.to_string()).yellow();
-        let dialog = Dialog::constrained(Constraint::Percentage(95), Constraint::Percentage(95))
-            .without_cancel_hint()
-            .title_bottom(instruction_line);
+            .unwrap_or("↑/↓ move; ←/→ change.");
+
+        let mut instruction_line = Line::from(instructions.to_string()).dark_gray();
+
+        if self.validation_message.is_some() {
+            instruction_line = instruction_line.red();
+        }
+
+        let content_width = area
+            .centered(Constraint::Percentage(95), Constraint::Length(1))
+            .width
+            .saturating_sub(2)
+            .max(1);
+
+        let guidance_heights = guidance_heights(content_width);
+
+        let content_height = content_height(
+            &guidance_heights,
+            self.issue_tracker_is_jira,
+            self.opener_enabled,
+        );
+
+        let max_dialog_height = area
+            .centered(Constraint::Length(1), Constraint::Percentage(95))
+            .height;
+
+        let dialog_height = content_height.saturating_add(2).min(max_dialog_height);
+
+        let dialog = Dialog::constrained(
+            Constraint::Length(200),
+            Constraint::Length(dialog_height),
+        )
+        .title_bottom(instruction_line);
         let inner = dialog.render(area, buf);
-        let (content, content_height, focused_y) = build_content(self, inner.width.max(1));
+
+        let (content, content_height, focused_y) =
+            build_content(self, inner.width.max(1), &guidance_heights);
+
         let scroll = scroll_to_field(focused_y, content_height, inner.height);
         for visible_y in 0..inner.height.min(content_height.saturating_sub(scroll)) {
             for x in 0..inner.width {
@@ -317,16 +387,29 @@ impl Widget for &mut SettingsForm<'static> {
     }
 }
 
-fn build_content(form: &mut SettingsForm<'static>, width: u16) -> (Buffer, u16, u16) {
-    let guidance_heights = [
-        guidance_height(TIME_FORMAT_GUIDANCE, width),
-        guidance_height(ISSUE_TRACKER_GUIDANCE, width),
-        guidance_height(ISSUE_ID_PREFIX_GUIDANCE, width),
-        guidance_height(OPENER_GUIDANCE, width),
-        guidance_height(OPENER_URL_GUIDANCE, width),
-        guidance_height(OPENER_NAME_GUIDANCE, width),
-    ];
-    let content_height = 12 + guidance_heights.iter().copied().sum::<u16>();
+fn guidance_heights(width: u16) -> HashMap<SettingsField, u16> {
+    [
+        (SettingsField::TimeFormat, TIME_FORMAT_GUIDANCE),
+        (SettingsField::IssueIdPrefix, ISSUE_ID_PREFIX_GUIDANCE),
+        (SettingsField::OpenerEnabled, OPENER_GUIDANCE),
+        (SettingsField::OpenerUrl, OPENER_URL_GUIDANCE),
+        (SettingsField::OpenerName, OPENER_NAME_GUIDANCE),
+    ]
+    .into_iter()
+    .map(|(field, guidance)| (field, guidance_height(guidance, width)))
+    .collect()
+}
+
+fn build_content(
+    form: &mut SettingsForm<'static>,
+    width: u16,
+    guidance_heights: &HashMap<SettingsField, u16>,
+) -> (Buffer, u16, u16) {
+    let content_height = content_height(
+        guidance_heights,
+        form.issue_tracker_is_jira,
+        form.opener_enabled,
+    );
     let focused_field = form.focused_field;
     let time_format_value = format!("{:?}", form.time_format);
     let mut content = SettingsContent::new(width, content_height, focused_field);
@@ -335,8 +418,8 @@ fn build_content(form: &mut SettingsForm<'static>, width: u16) -> (Buffer, u16, 
         SettingsField::TimeFormat,
         "Time format",
         &time_format_value,
-        TIME_FORMAT_GUIDANCE,
-        guidance_heights[0],
+        Some(TIME_FORMAT_GUIDANCE),
+        guidance_height_for(guidance_heights, SettingsField::TimeFormat),
     );
     content.render_choice(
         SettingsField::IssueTracker,
@@ -346,34 +429,38 @@ fn build_content(form: &mut SettingsForm<'static>, width: u16) -> (Buffer, u16, 
         } else {
             "None"
         },
-        ISSUE_TRACKER_GUIDANCE,
-        guidance_heights[1],
+        None,
+        0,
     );
-    content.render_text(
-        SettingsField::IssueIdPrefix,
-        &mut form.issue_id_prefix,
-        ISSUE_ID_PREFIX_GUIDANCE,
-        guidance_heights[2],
-    );
+    if form.issue_tracker_is_jira {
+        content.render_text(
+            SettingsField::IssueIdPrefix,
+            &mut form.issue_id_prefix,
+            ISSUE_ID_PREFIX_GUIDANCE,
+            guidance_height_for(guidance_heights, SettingsField::IssueIdPrefix),
+        );
+    }
     content.render_choice(
         SettingsField::OpenerEnabled,
         "Opener",
         if form.opener_enabled { "Yes" } else { "No" },
-        OPENER_GUIDANCE,
-        guidance_heights[3],
+        Some(OPENER_GUIDANCE),
+        guidance_height_for(guidance_heights, SettingsField::OpenerEnabled),
     );
-    content.render_text(
-        SettingsField::OpenerUrl,
-        &mut form.opener_url,
-        OPENER_URL_GUIDANCE,
-        guidance_heights[4],
-    );
-    content.render_text(
-        SettingsField::OpenerName,
-        &mut form.opener_name,
-        OPENER_NAME_GUIDANCE,
-        guidance_heights[5],
-    );
+    if form.opener_enabled {
+        content.render_text(
+            SettingsField::OpenerUrl,
+            &mut form.opener_url,
+            OPENER_URL_GUIDANCE,
+            guidance_height_for(guidance_heights, SettingsField::OpenerUrl),
+        );
+        content.render_text(
+            SettingsField::OpenerName,
+            &mut form.opener_name,
+            OPENER_NAME_GUIDANCE,
+            guidance_height_for(guidance_heights, SettingsField::OpenerName),
+        );
+    }
     (content.buffer, content_height, content.focused_y)
 }
 
@@ -387,8 +474,15 @@ struct SettingsContent {
 
 impl SettingsContent {
     fn new(width: u16, height: u16, focused_field: SettingsField) -> Self {
+        let area = Rect::new(0, 0, width, height);
+        let mut buffer = Buffer::empty(area);
+        buffer.set_style(
+            area,
+            Style::default().fg(Color::DarkGray).bg(Color::LightYellow),
+        );
+
         Self {
-            buffer: Buffer::empty(Rect::new(0, 0, width, height)),
+            buffer,
             width,
             y: 0,
             focused_y: 0,
@@ -401,18 +495,23 @@ impl SettingsContent {
         field: SettingsField,
         title: &'static str,
         value: &str,
-        guidance: &'static str,
+        guidance: Option<&'static str>,
         guidance_height: u16,
     ) {
+        self.begin_section();
         self.mark_focus(field);
         SettingsForm::render_selector(title, value, self.focused_field == field)
             .render(row(self.width, self.y, 1), &mut self.buffer);
         self.y += 1;
-        render_guidance(
-            guidance,
-            row(self.width, self.y, guidance_height),
-            &mut self.buffer,
-        );
+
+        if let Some(guidance) = guidance {
+            render_guidance(
+                guidance,
+                row(self.width, self.y, guidance_height),
+                &mut self.buffer,
+            );
+        }
+
         self.y += guidance_height;
     }
 
@@ -423,6 +522,7 @@ impl SettingsContent {
         guidance: &'static str,
         guidance_height: u16,
     ) {
+        self.begin_section();
         self.mark_focus(field);
         text_area.render(row(self.width, self.y, 3), &mut self.buffer);
         self.y += 3;
@@ -439,6 +539,50 @@ impl SettingsContent {
             self.focused_y = self.y;
         }
     }
+
+    fn begin_section(&mut self) {
+        if self.y > 0 {
+            self.y += 1;
+        }
+    }
+}
+
+fn content_height(
+    guidance_heights: &HashMap<SettingsField, u16>,
+    issue_tracker_is_jira: bool,
+    opener_enabled: bool,
+) -> u16 {
+    let time_format_height = 1 + guidance_height_for(guidance_heights, SettingsField::TimeFormat);
+    let issue_tracker_height = 1;
+    let issue_id_prefix_height = if issue_tracker_is_jira {
+        3 + guidance_height_for(guidance_heights, SettingsField::IssueIdPrefix)
+    } else {
+        0
+    };
+    let opener_enabled_height =
+        1 + guidance_height_for(guidance_heights, SettingsField::OpenerEnabled);
+    let opener_details_height = if opener_enabled {
+        6 + guidance_height_for(guidance_heights, SettingsField::OpenerUrl)
+            + guidance_height_for(guidance_heights, SettingsField::OpenerName)
+    } else {
+        0
+    };
+    let section_spacing =
+        2 + u16::from(issue_tracker_is_jira) + if opener_enabled { 2 } else { 0 };
+
+    time_format_height
+        + issue_tracker_height
+        + issue_id_prefix_height
+        + opener_enabled_height
+        + opener_details_height
+        + section_spacing
+}
+
+fn guidance_height_for(
+    guidance_heights: &HashMap<SettingsField, u16>,
+    field: SettingsField,
+) -> u16 {
+    guidance_heights.get(&field).copied().unwrap_or_default()
 }
 
 fn row(width: u16, y: u16, height: u16) -> Rect {
@@ -494,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn shows_default_settings_and_guidance_for_each_setting() {
+    fn hides_disabled_settings_from_default_form() {
         let mut form = SettingsForm::new(&ConfigMetadata::default());
         let area = Rect::new(0, 0, 80, 24);
         let mut buffer = Buffer::empty(area);
@@ -505,18 +649,21 @@ mod tests {
         for expected in [
             "HoursMinutesSeconds",
             "None",
-            "Controls how tracked durations are displayed",
-            "Jira looks up issue details",
-            "None disables issue",
-            "lookup.",
-            "Optional text added before issue IDs",
-            "PROJ-",
-            "Address opened for a project; %s is replaced",
-            "https://jira.example",
-            "browse/%s",
-            "Label shown in the TUI open action",
+            "Controls how durations are displayed",
+            "Issue tracker:",
+            "Optional destination used to open projects",
         ] {
             assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        for hidden in [
+            "Issue ID prefix",
+            "PROJ-",
+            "Opener URL",
+            "https://jira.example",
+            "Opener name",
+            "Label shown in the TUI open action",
+        ] {
+            assert!(!text.contains(hidden), "unexpected {hidden:?} in:\n{text}");
         }
     }
 

@@ -33,6 +33,7 @@ pub struct TerminalUserInterface<'a> {
     keybind_dialog: Option<KeybindsDialog<'a>>,
     error_dialog: Option<ErrorDialog>,
     settings_form: Option<SettingsForm<'static>>,
+    require_settings_save: bool,
 }
 
 impl<'a> TerminalUserInterface<'a> {
@@ -74,6 +75,7 @@ impl<'a> TerminalUserInterface<'a> {
             keybind_dialog: None,
             error_dialog: None,
             settings_form,
+            require_settings_save,
         })
     }
 
@@ -194,18 +196,33 @@ impl<'a> TerminalUserInterface<'a> {
     }
 
     fn handle_settings_form_key_event(&mut self, key_event: KeyEvent) -> anyhow::Result<()> {
+        if key_event.code == KeyCode::Esc {
+            if self.require_settings_save {
+                self.save_settings(ConfigMetadata::default())?;
+            } else {
+                self.settings_form = None;
+            }
+            return Ok(());
+        }
+
         let Some(form) = &mut self.settings_form else {
             return Err(anyhow::anyhow!("No settings form"));
         };
 
         let event = form.handle_key_event(key_event);
         if let SettingsFormEvent::Save(config) = event {
-            Config::save(&config).context("Could not save configuration")?;
-            self.session_table.set_time_format(config.time_format());
-            self.project_table.set_config(config);
-            self.settings_form = None;
+            self.save_settings(config)?;
         }
 
+        Ok(())
+    }
+
+    fn save_settings(&mut self, config: ConfigMetadata) -> anyhow::Result<()> {
+        Config::save(&config).context("Could not save configuration")?;
+        self.session_table.set_time_format(config.time_format());
+        self.project_table.set_config(config);
+        self.settings_form = None;
+        self.require_settings_save = false;
         Ok(())
     }
 
