@@ -1,10 +1,11 @@
 use crate::core::clipboard::clipboard_backend::ClipboardBackend;
-use crate::core::config::Config;
+use crate::core::config::{Config, ConfigMetadata};
 use crate::core::diagnostic;
 use crate::tui::components::error_dialog::{ErrorDialog, ErrorDialogEvent};
 use crate::tui::components::keybinds_dialog::{KeybindDialogEvent, KeybindsDialog};
 use crate::tui::components::project_table::ProjectTable;
 use crate::tui::components::session_table::SessionTable;
+use crate::tui::components::settings_form::{SettingsForm, SettingsFormEvent};
 use anyhow::Context;
 use crossterm::event;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
@@ -31,6 +32,8 @@ pub struct TerminalUserInterface<'a> {
     active_overlay: Option<KeybindOverlay>,
     keybind_dialog: Option<KeybindsDialog<'a>>,
     error_dialog: Option<ErrorDialog>,
+    settings_form: Option<SettingsForm<'static>>,
+    require_settings_save: bool,
 }
 
 impl<'a> TerminalUserInterface<'a> {
@@ -43,17 +46,36 @@ impl<'a> TerminalUserInterface<'a> {
         connection: &'a Connection,
         clipboard: Box<dyn ClipboardBackend>,
     ) -> anyhow::Result<Self> {
-        let time_format = Config::get()?.time_format();
+        Self::new_with_config(connection, clipboard, Config::get()?, false)
+    }
+
+    /// Returns a new TUI initialized with settings already loaded by the caller.
+    ///
+    /// When `require_settings_save` is true, the settings form blocks access to the tables until
+    /// the first successful save.
+    ///
+    /// # Errors
+    /// If `SQLite` fails to query sessions or projects.
+    pub fn new_with_config(
+        connection: &'a Connection,
+        clipboard: Box<dyn ClipboardBackend>,
+        config: ConfigMetadata,
+        require_settings_save: bool,
+    ) -> anyhow::Result<Self> {
+        let time_format = config.time_format();
+        let settings_form = require_settings_save.then(|| SettingsForm::new(&config));
         let date = OffsetDateTime::now_utc().date();
 
         Ok(Self {
             session_table: SessionTable::new(connection, time_format, date, false, clipboard)?,
-            project_table: ProjectTable::new(connection)?,
+            project_table: ProjectTable::new_with_config(connection, config)?,
             exit: false,
             active_widget: ActiveWidget::SessionTable,
             active_overlay: None,
             keybind_dialog: None,
             error_dialog: None,
+            settings_form,
+            require_settings_save,
         })
     }
 
@@ -118,6 +140,15 @@ impl<'a> TerminalUserInterface<'a> {
             return;
         }
 
+        if self.settings_form.is_some() {
+            if let Err(error) = self.handle_settings_form_key_event(key_event) {
+                self.error_dialog = Some(ErrorDialog::new(diagnostic::report_without_backtrace(
+                    &error,
+                )));
+            }
+            return;
+        }
+
         if let Err(error) = self.handle_key_event_inner(key_event) {
             self.error_dialog = Some(ErrorDialog::new(diagnostic::report_without_backtrace(
                 &error,
@@ -147,6 +178,10 @@ impl<'a> TerminalUserInterface<'a> {
                 KeyCode::Char('q' | 'Q') => self.exit = true,
                 KeyCode::Char('1') => self.active_widget = ActiveWidget::ProjectTable,
                 KeyCode::Char('2') => self.active_widget = ActiveWidget::SessionTable,
+                KeyCode::Char('s') => {
+                    let config = Config::get()?;
+                    self.settings_form = Some(SettingsForm::new(&config));
+                }
                 _ => {}
             },
             KeyEventResult::Consumed => {
@@ -157,6 +192,37 @@ impl<'a> TerminalUserInterface<'a> {
             }
         }
 
+        Ok(())
+    }
+
+    fn handle_settings_form_key_event(&mut self, key_event: KeyEvent) -> anyhow::Result<()> {
+        if key_event.code == KeyCode::Esc {
+            if self.require_settings_save {
+                self.save_settings(ConfigMetadata::default())?;
+            } else {
+                self.settings_form = None;
+            }
+            return Ok(());
+        }
+
+        let Some(form) = &mut self.settings_form else {
+            return Err(anyhow::anyhow!("No settings form"));
+        };
+
+        let event = form.handle_key_event(key_event);
+        if let SettingsFormEvent::Save(config) = event {
+            self.save_settings(config)?;
+        }
+
+        Ok(())
+    }
+
+    fn save_settings(&mut self, config: ConfigMetadata) -> anyhow::Result<()> {
+        Config::save(&config).context("Could not save configuration")?;
+        self.session_table.set_time_format(config.time_format());
+        self.project_table.set_config(config);
+        self.settings_form = None;
+        self.require_settings_save = false;
         Ok(())
     }
 
@@ -260,6 +326,10 @@ impl Widget for &mut TerminalUserInterface<'_> {
             keybind_dialog.render(area, buf);
         }
 
+        if let Some(settings_form) = &mut self.settings_form {
+            settings_form.render(area, buf);
+        }
+
         if let Some(error_dialog) = &mut self.error_dialog {
             error_dialog.render(area, buf);
         }
@@ -282,6 +352,8 @@ pub enum KeybindOverlay {
 mod tests {
     use super::*;
     use crate::core::clipboard::mock_clipboard::MockClipboard;
+    use crate::core::constants::CONFIG_DIR_ENV;
+    use crate::core::time_format::TimeFormat;
     use crate::db::db_test_context::DBTestContext;
     use crate::db::event_repository::EventRepository;
     use crate::db::manual_session_repository::ManualSessionRepository;
@@ -290,7 +362,188 @@ mod tests {
     use crate::model::ids::ProjectId;
     use crate::tui::render_test_util::RenderTestUtil;
     use crossterm::event::KeyModifiers;
+    use std::ffi::OsString;
     use std::time::Duration;
+
+    struct TemporaryConfigDirectory {
+        directory: tempfile::TempDir,
+        previous_config_directory: Option<OsString>,
+    }
+
+    impl TemporaryConfigDirectory {
+        fn new() -> Self {
+            let directory = tempfile::tempdir().unwrap();
+            let previous_config_directory = std::env::var_os(CONFIG_DIR_ENV);
+            Self::set_config_directory(&directory.path().join("config"));
+            Self {
+                directory,
+                previous_config_directory,
+            }
+        }
+
+        fn set_config_directory(path: &std::path::Path) {
+            #[allow(unsafe_code)]
+            unsafe {
+                std::env::set_var(CONFIG_DIR_ENV, path);
+            }
+        }
+    }
+
+    impl Drop for TemporaryConfigDirectory {
+        fn drop(&mut self) {
+            #[allow(unsafe_code)]
+            unsafe {
+                if let Some(previous) = &self.previous_config_directory {
+                    std::env::set_var(CONFIG_DIR_ENV, previous);
+                } else {
+                    std::env::remove_var(CONFIG_DIR_ENV);
+                }
+            }
+        }
+    }
+
+    fn ctrl_s() -> KeyEvent {
+        KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)
+    }
+
+    fn type_text(tui: &mut TerminalUserInterface<'_>, text: &str) {
+        for character in text.chars() {
+            tui.handle_key_event(key(KeyCode::Char(character)));
+        }
+    }
+
+    fn render_text(tui: &mut TerminalUserInterface<'_>) -> String {
+        let area = Rect::new(0, 0, 140, 32);
+        let mut buffer = Buffer::empty(area);
+        tui.render(area, &mut buffer);
+        RenderTestUtil::flatten(&buffer)
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn first_run_requires_a_successful_settings_save_before_entering_the_tui() {
+        let config_directory = TemporaryConfigDirectory::new();
+        let config = Config::load_if_exists().unwrap().unwrap_or_default();
+        let context = DBTestContext::new().unwrap();
+        let mut tui = TerminalUserInterface::new_with_config(
+            context.connection(),
+            Box::new(MockClipboard::default()),
+            config,
+            true,
+        )
+        .unwrap();
+
+        assert!(
+            !config_directory
+                .directory
+                .path()
+                .join("config/tlog.toml")
+                .exists()
+        );
+        assert!(tui.settings_form.is_some());
+        assert!(render_text(&mut tui).contains("HoursMinutesSeconds"));
+        tui.handle_key_event(key(KeyCode::Char('q')));
+        assert!(!tui.exit);
+        assert!(tui.settings_form.is_some());
+
+        tui.handle_key_event(ctrl_s());
+
+        assert!(tui.settings_form.is_none());
+        let saved = Config::load_if_exists().unwrap().unwrap();
+        assert_eq!(saved.time_format(), TimeFormat::HoursMinutesSeconds);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn saved_settings_apply_to_future_operations_in_the_current_session() {
+        let _config_directory = TemporaryConfigDirectory::new();
+        let context = initialize_context();
+        let mut tui =
+            TerminalUserInterface::new(context.connection(), Box::new(MockClipboard::default()))
+                .unwrap();
+
+        tui.handle_key_event(key(KeyCode::Char('s')));
+        tui.handle_key_event(key(KeyCode::Right));
+        tui.handle_key_event(key(KeyCode::Tab));
+        tui.handle_key_event(key(KeyCode::Right));
+        tui.handle_key_event(key(KeyCode::Tab));
+        type_text(&mut tui, "PROJ-");
+        tui.handle_key_event(key(KeyCode::Tab));
+        tui.handle_key_event(key(KeyCode::Right));
+        tui.handle_key_event(key(KeyCode::Tab));
+        type_text(&mut tui, "https://jira.example/browse/%s");
+        tui.handle_key_event(key(KeyCode::Tab));
+        type_text(&mut tui, "Jira");
+        tui.handle_key_event(ctrl_s());
+
+        assert!(tui.settings_form.is_none());
+        assert!(render_text(&mut tui).contains("01:31"));
+
+        tui.handle_key_event(key(KeyCode::Char('1')));
+        tui.handle_key_event(key(KeyCode::Char('?')));
+        assert!(render_text(&mut tui).contains("a - Add from Jira"));
+        tui.handle_key_event(key(KeyCode::End));
+        assert!(render_text(&mut tui).contains("o - Open in Jira"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn settings_shortcut_opens_from_both_tables() {
+        let _config_directory = TemporaryConfigDirectory::new();
+        let context = DBTestContext::new().unwrap();
+        let mut tui =
+            TerminalUserInterface::new(context.connection(), Box::new(MockClipboard::default()))
+                .unwrap();
+
+        tui.handle_key_event(key(KeyCode::Char('s')));
+        assert!(tui.settings_form.is_some());
+        tui.handle_key_event(ctrl_s());
+        assert!(tui.settings_form.is_none());
+
+        tui.handle_key_event(key(KeyCode::Char('1')));
+        tui.handle_key_event(key(KeyCode::Char('s')));
+        assert!(tui.settings_form.is_some());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn settings_are_listed_in_help_for_both_tables() {
+        let _config_directory = TemporaryConfigDirectory::new();
+        let context = DBTestContext::new().unwrap();
+        let mut tui =
+            TerminalUserInterface::new(context.connection(), Box::new(MockClipboard::default()))
+                .unwrap();
+
+        tui.handle_key_event(key(KeyCode::Char('?')));
+        assert!(render_text(&mut tui).contains("s - Configure settings"));
+        tui.handle_key_event(key(KeyCode::Esc));
+
+        tui.handle_key_event(key(KeyCode::Char('1')));
+        tui.handle_key_event(key(KeyCode::Char('?')));
+        assert!(render_text(&mut tui).contains("s - Configure settings"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn save_error_keeps_settings_form_values_available_for_retry() {
+        let config_directory = TemporaryConfigDirectory::new();
+        let context = DBTestContext::new().unwrap();
+        let mut tui =
+            TerminalUserInterface::new(context.connection(), Box::new(MockClipboard::default()))
+                .unwrap();
+        tui.handle_key_event(key(KeyCode::Char('s')));
+        tui.handle_key_event(key(KeyCode::Right));
+
+        let invalid_directory = config_directory.directory.path().join("not-a-directory");
+        std::fs::write(&invalid_directory, "file").unwrap();
+        TemporaryConfigDirectory::set_config_directory(&invalid_directory);
+        tui.handle_key_event(ctrl_s());
+
+        assert!(tui.error_dialog.is_some());
+        tui.handle_key_event(key(KeyCode::Enter));
+        assert!(tui.settings_form.is_some());
+        assert!(render_text(&mut tui).contains("HoursMinutes"));
+    }
 
     fn initialize_context() -> DBTestContext {
         let context = DBTestContext::new().unwrap();

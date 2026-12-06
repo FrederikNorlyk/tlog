@@ -397,13 +397,13 @@ mod tests {
                 "  │D - Force delete session          │  ",
                 "  │c - Copy                          │  ",
                 "  │f - Change time format            │  ",
+                "  │s - Configure settings            │  ",
                 "  │k - Select previous row           │  ",
                 "  │↑ - Select previous row           │  ",
                 "  │j - Select next row               │  ",
                 "  │↓ - Select next row               │  ",
                 "  │g - Select first row              │  ",
                 "  │home - Select first row           │  ",
-                "  │G - Select last row               │  ",
                 "  └──────────────────────────────────┘  ",
                 "                                        ",
                 "                                        ",
@@ -417,7 +417,11 @@ mod tests {
         #[test]
         fn project_table() {
             let context = DBTestContext::new().unwrap();
-            let table = ProjectTable::new(context.connection()).unwrap();
+            let table = ProjectTable::new_with_config(
+                context.connection(),
+                crate::core::config::ConfigMetadata::default(),
+            )
+            .unwrap();
             let mut dialog = KeybindsDialog::new(table.get_keybinds().unwrap());
 
             let area = Rect::new(0, 0, 40, 30);
@@ -435,6 +439,7 @@ mod tests {
                 "  │ / to search                      │  ",
                 "  │──────────────────────────────────│  ",
                 "  │a - Add a new project             │  ",
+                "  │s - Configure settings            │  ",
                 "  │e - Edit project                  │  ",
                 "  │d - Delete project                │  ",
                 "  │delete - Delete project           │  ",
@@ -450,7 +455,6 @@ mod tests {
                 "  │ctrl+u - Scroll up half a page    │  ",
                 "  │ctrl+d - Scroll down half a page  │  ",
                 "  │page up - Scroll up a page        │  ",
-                "  │page down - Scroll down a page    │  ",
                 "  └──────────────────────────────────┘  ",
                 "                                        ",
                 "                                        ",
@@ -464,7 +468,11 @@ mod tests {
         #[test]
         fn searching() {
             let context = DBTestContext::new().unwrap();
-            let table = ProjectTable::new(context.connection()).unwrap();
+            let table = ProjectTable::new_with_config(
+                context.connection(),
+                crate::core::config::ConfigMetadata::default(),
+            )
+            .unwrap();
             let mut dialog = KeybindsDialog::new(table.get_keybinds().unwrap());
             dialog.handle_key_event(key(KeyCode::Char('/')));
             dialog.handle_key_event(key(KeyCode::Char('d')));

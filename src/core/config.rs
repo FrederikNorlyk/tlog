@@ -10,6 +10,37 @@ use thiserror::Error;
 pub struct Config;
 
 impl Config {
+    /// Saves the supported app settings.
+    ///
+    /// # Errors
+    /// Returns an error if creating the configuration directory or writing the file fails.
+    pub fn save(config: &ConfigMetadata) -> Result<(), ConfigError> {
+        Self::write(config)
+    }
+
+    /// Loads the app's configuration when a file exists.
+    ///
+    /// # Errors
+    /// Returns an error if reading the file or deserializing its contents fails.
+    pub fn load_if_exists() -> Result<Option<ConfigMetadata>, ConfigError> {
+        let path = Self::file_path()?;
+        let contents = match fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => {
+                return Err(ConfigError::Io {
+                    operation: "read configuration",
+                    path,
+                    source,
+                });
+            }
+        };
+
+        toml::from_str(&contents)
+            .map(Some)
+            .map_err(|source| ConfigError::TomlDeserialize { path, source })
+    }
+
     /// Get the app's configuration.
     ///
     /// # Errors
@@ -108,7 +139,7 @@ impl Config {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ConfigMetadata {
     time_format: TimeFormat,
     opener: Option<Opener>,
@@ -126,6 +157,19 @@ impl Default for ConfigMetadata {
 }
 
 impl ConfigMetadata {
+    #[must_use]
+    pub fn new(
+        time_format: TimeFormat,
+        opener: Option<Opener>,
+        issue_tracker: Option<IssueTracker>,
+    ) -> Self {
+        Self {
+            time_format,
+            opener,
+            issue_tracker,
+        }
+    }
+
     #[must_use]
     pub fn time_format(&self) -> TimeFormat {
         self.time_format
@@ -212,6 +256,47 @@ mod tests {
     mod get {
         use super::*;
         use serial_test::serial;
+
+        #[test]
+        #[serial]
+        fn missing_config_can_be_loaded_without_creating_a_file() {
+            init_new_temp_dir();
+            let config_directory = std::env::var(CONFIG_DIR_ENV).unwrap();
+
+            let config = Config::load_if_exists().unwrap();
+
+            assert!(config.is_none());
+            assert!(!PathBuf::from(config_directory).join("tlog.toml").exists());
+
+            teardown();
+        }
+
+        #[test]
+        #[serial]
+        fn supported_settings_round_trip_through_config_file() {
+            init_new_temp_dir();
+            let expected = ConfigMetadata::new(
+                TimeFormat::Seconds,
+                Some(Opener::new("https://jira.example/browse/%s", "Jira")),
+                Some(IssueTracker::Jira {
+                    id_prefix: Some("PROJ-".to_string()),
+                }),
+            );
+
+            Config::save(&expected).unwrap();
+
+            let actual = Config::load_if_exists().unwrap().unwrap();
+            assert_eq!(actual.time_format(), TimeFormat::Seconds);
+            assert!(matches!(
+                actual.issue_tracker(),
+                Some(IssueTracker::Jira { id_prefix }) if id_prefix.as_deref() == Some("PROJ-")
+            ));
+            let opener = actual.opener().as_ref().unwrap();
+            assert_eq!(opener.url_template(), "https://jira.example/browse/%s");
+            assert_eq!(opener.name(), "Jira");
+
+            teardown();
+        }
 
         #[test]
         #[serial]
