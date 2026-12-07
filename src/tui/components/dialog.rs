@@ -8,7 +8,6 @@ pub struct Dialog {
     horizontal_constraint: Constraint,
     vertical_constraint: Constraint,
     title_bottom: Option<Line<'static>>,
-    show_cancel_hint: bool,
 }
 
 impl Dialog {
@@ -17,7 +16,6 @@ impl Dialog {
             horizontal_constraint,
             vertical_constraint,
             title_bottom: None,
-            show_cancel_hint: true,
         }
     }
 
@@ -32,11 +30,8 @@ impl Dialog {
         let mut block = Block::bordered()
             .shadow(shadow)
             .bg(Color::LightYellow)
-            .fg(Color::DarkGray);
-
-        if self.show_cancel_hint {
-            block = block.title(" Esc ".blue().bold().into_right_aligned_line());
-        }
+            .fg(Color::DarkGray)
+            .title(" Esc ".blue().bold().into_right_aligned_line());
 
         if let Some(title) = self.title_bottom.clone() {
             block = block.title_bottom(title);
