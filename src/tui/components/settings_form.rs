@@ -368,11 +368,9 @@ impl Widget for &mut SettingsForm<'static> {
 
         let dialog_height = content_height.saturating_add(2).min(max_dialog_height);
 
-        let dialog = Dialog::constrained(
-            Constraint::Length(200),
-            Constraint::Length(dialog_height),
-        )
-        .title_bottom(instruction_line);
+        let dialog =
+            Dialog::constrained(Constraint::Length(200), Constraint::Length(dialog_height))
+                .title_bottom(instruction_line);
         let inner = dialog.render(area, buf);
 
         let (content, content_height, focused_y) =
@@ -567,8 +565,7 @@ fn content_height(
     } else {
         0
     };
-    let section_spacing =
-        2 + u16::from(issue_tracker_is_jira) + if opener_enabled { 2 } else { 0 };
+    let section_spacing = 2 + u16::from(issue_tracker_is_jira) + if opener_enabled { 2 } else { 0 };
 
     time_format_height
         + issue_tracker_height
