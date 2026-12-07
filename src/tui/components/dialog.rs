@@ -25,13 +25,14 @@ impl Dialog {
     }
 
     pub fn render(&self, area: Rect, buf: &mut Buffer) -> Rect {
+        let title = " Esc ".blue().bold().into_right_aligned_line();
         let shadow = Shadow::overlay().black().on_yellow();
 
         let mut block = Block::bordered()
+            .title(title)
             .shadow(shadow)
             .bg(Color::LightYellow)
-            .fg(Color::DarkGray)
-            .title(" Esc ".blue().bold().into_right_aligned_line());
+            .fg(Color::DarkGray);
 
         if let Some(title) = self.title_bottom.clone() {
             block = block.title_bottom(title);
