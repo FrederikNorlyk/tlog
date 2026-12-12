@@ -208,6 +208,7 @@ mod tests {
         use crate::tui::components::session_table::SessionTable;
 
         #[test]
+        #[serial_test::serial]
         fn navigation() {
             let mut dialog = KeybindsDialog::new(SessionTable::get_keybinds().unwrap());
             dialog.list_height = 10;
@@ -326,6 +327,7 @@ mod tests {
         }
 
         #[test]
+        #[serial_test::serial]
         fn search() {
             let mut dialog = KeybindsDialog::new(SessionTable::get_keybinds().unwrap());
 
@@ -354,6 +356,7 @@ mod tests {
         }
 
         #[test]
+        #[serial_test::serial]
         fn close() {
             let mut dialog = KeybindsDialog::new(SessionTable::get_keybinds().unwrap());
 
@@ -370,6 +373,7 @@ mod tests {
         use crate::tui::render_test_util::RenderTestUtil;
 
         #[test]
+        #[serial_test::serial]
         fn session_table() {
             let mut dialog = KeybindsDialog::new(SessionTable::get_keybinds().unwrap());
 
@@ -415,6 +419,7 @@ mod tests {
         }
 
         #[test]
+        #[serial_test::serial]
         fn project_table() {
             let context = DBTestContext::new().unwrap();
             let table = ProjectTable::new(context.connection()).unwrap();
@@ -462,6 +467,7 @@ mod tests {
         }
 
         #[test]
+        #[serial_test::serial]
         fn searching() {
             let context = DBTestContext::new().unwrap();
             let table = ProjectTable::new(context.connection()).unwrap();
