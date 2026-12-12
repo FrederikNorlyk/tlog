@@ -119,6 +119,30 @@ impl<'a> ProjectTable<'a> {
         }
     }
 
+    /// Poll the issue lookup while one is running.
+    ///
+    /// # Errors
+    /// Returns an error if creating a project from the returned issue fails.
+    pub fn tick(&mut self) -> anyhow::Result<()> {
+        let event = self
+            .issue_finder_form
+            .as_mut()
+            .and_then(IssueFinderForm::tick);
+
+        if let Some(event) = event {
+            self.handle_issue_finder_event(event)?;
+        }
+
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn is_issue_lookup_pending(&self) -> bool {
+        self.issue_finder_form
+            .as_ref()
+            .is_some_and(IssueFinderForm::is_loading)
+    }
+
     /// Handle user keypresses
     ///
     /// # Errors
@@ -242,7 +266,15 @@ impl<'a> ProjectTable<'a> {
             return Err(anyhow::anyhow!("No issue finder form"));
         };
 
-        match form.handle_key_event(key_event) {
+        let event = form.handle_key_event(key_event);
+        self.handle_issue_finder_event(event)
+    }
+
+    fn handle_issue_finder_event(
+        &mut self,
+        event: IssueFinderEvent,
+    ) -> anyhow::Result<KeyEventResult> {
+        match event {
             IssueFinderEvent::ProjectFound { project } => {
                 self.insert_project(project.name.as_str(), project.description.as_deref())?;
                 self.issue_finder_form = None;
