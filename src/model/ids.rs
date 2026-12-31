@@ -1,8 +1,9 @@
 use std::{fmt, num::ParseIntError, str::FromStr};
 
+use rusqlite::types::Assign;
 use rusqlite::{
     ToSql,
-    types::{FromSql, FromSqlResult, ToSqlOutput, ValueRef},
+    types::{FromSql, FromSqlResult, ValueRef},
 };
 
 /// Identifies a project
@@ -24,8 +25,8 @@ impl FromStr for ProjectId {
 }
 
 impl ToSql for ProjectId {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        self.0.to_sql()
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        a.assign_int(self.0)
     }
 }
 
@@ -54,8 +55,8 @@ impl FromStr for EventId {
 }
 
 impl ToSql for EventId {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        self.0.to_sql()
+    fn to_sql(&self, a: Assign) -> rusqlite::Result<()> {
+        a.assign_int(self.0)
     }
 }
 

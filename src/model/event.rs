@@ -1,6 +1,6 @@
 use crate::model::ids::{EventId, ProjectId};
 use rusqlite::ToSql;
-use rusqlite::types::{FromSql, FromSqlResult, ToSqlOutput, ValueRef};
+use rusqlite::types::{Assign, FromSql, FromSqlResult, ValueRef};
 use time::OffsetDateTime;
 
 #[derive(Debug)]
@@ -50,10 +50,10 @@ impl EventType {
 }
 
 impl ToSql for EventType {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+    fn to_sql(&self, a: Assign<'_>) -> rusqlite::Result<()> {
         match self {
-            EventType::Start => Ok(Self::START_CODE.into()),
-            EventType::Stop => Ok(Self::STOP_CODE.into()),
+            EventType::Start => a.assign_int(Self::START_CODE),
+            EventType::Stop => a.assign_int(Self::STOP_CODE),
         }
     }
 }
